@@ -44,7 +44,7 @@ the completed review sheet is `models/traceability/engineering-review-2026-11-17
 | Path | Contents |
 |---|---|
 | `namespace/ads-namespace.json` | Impact graph: 135 identity-space elements and 218 edges (128 typed-link pairs, 90 structural) derived from the models and the completion overlay |
-| `namespace/impact.py` | Change-impact traversal over the impact graph (`python3 namespace/impact.py dryerA --stats`) |
+| `namespace/impact.py` | Change-impact traversal over the impact graph, unrestricted or restricted to the relationships a kind of change follows (`--profile value`, `--profile evidence`) |
 | `tools/coverage.py` | Coverage checks over the impact graph (`--export <dir>` checks the export-only thread) |
 | `tools/manual_trace.py`, `tools/manual_time.py` | Name-search comparison with the traversal and its time estimate |
 | `tools/reverify.py`, `tools/c3/` | Evidence re-verification: baseline, 38 seeded faults and 6 controls, change scenarios, traversal latency |
@@ -60,6 +60,8 @@ not included in this repository.
 
 ```
 python3 namespace/impact.py dryerA --stats            # impact of a change to the duty dryer bed
+python3 namespace/impact.py changeoverPeriod --profile value      # a changed design value
+python3 namespace/impact.py "FMEDA row 11" --profile evidence    # a revised evidence item
 python3 tools/coverage.py                              # coverage of the completed thread
 python3 tools/manual_trace.py                          # rewrites results/manual_vs_thread.{json,md}; deterministic
 python3 tools/manual_time.py                           # -> results/manual_time.json
@@ -88,6 +90,24 @@ The controller proof rules out internal loops after an offered input is accepted
 exercises this check by giving the NormalOperation power-loss request a handler that requires Changeover.
 The study materials retain the theory used in the participant sessions. See the
 [re-verification results](results/reverify_bound_thread.md) for the recorded outcomes.
+
+## Query profiles
+
+By default `namespace/impact.py` follows every edge in both directions and returns everything the graph
+records as connected to the change: from `dryerA`, 8, 22, 52, 73 and 96 elements up to depths 1--5 and 134 in
+the unbounded closure. Every change therefore reaches every Solution. A profile restricts the traversal to the
+relationships along which one kind of change propagates. Each edge is classified by the role it records
+(`--roles` lists the counts, which match the article's link table).
+
+| Profile | Follows | From | Reaches |
+|---|---|---|---|
+| `all` (default) | every edge, both directions | `changeoverPeriod` | all 11 Solutions |
+| `value` | value bindings; parameter to its model; evidential links back to the citing Solution; SupportedBy up to the claims | `changeoverPeriod` | `tCycle`, the Modelica model, Sn2, G3, S1, G1 |
+| `evidence` | evidential links back to the citing Solution; SupportedBy up to the claims | `FMEDA row 11` | Sn2, G3, S1, G1 |
+| `evidence` | as above | each controller model | its Solution (Sn7--Sn10), G8, S3, G1 |
+
+`tests/test_impact_profiles.py` checks these results and that the default profile still reproduces the
+published counts.
 
 ## Detecting changes to static evidence
 

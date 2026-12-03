@@ -5,9 +5,20 @@ Reads ads-namespace.json: every ADS model element that participates in a
 cross-concern relationship, in one namespace, with the edges between them.
 Impact analysis is then a breadth-first traversal -- no tooling required.
 
+By default the traversal follows every edge in both directions and returns
+everything the graph records as connected to the change (profile "all"). A
+profile restricts it to the relationships along which one kind of change
+propagates: "value" follows a changed attribute value through its bindings to
+the simulation that uses it, then to the Solution citing that simulation and
+up to the claims it supports; "evidence" follows a revised evidence item to
+the Solutions citing it and up to their claims.
+
   ./impact.py dryerA                 # closure, grouped by depth
   ./impact.py dryerA --depth 2       # bounded
   ./impact.py dryerA --to G1         # shortest path, hop by hop
+  ./impact.py changeoverPeriod --profile value   # follow a changed value
+  ./impact.py "FMEDA row 11" --profile evidence  # follow revised evidence
+  ./impact.py --roles                # edge counts by relationship role
   ./impact.py --list requirements    # what is in the namespace
   ./impact.py --stats                # counts, by concern and edge kind
 """
@@ -26,6 +37,70 @@ def index(ns):
         adj[e["source"]].append((e["target"], e["kind"], e.get("name")))
         adj[e["target"]].append((e["source"], e["kind"], e.get("name")))
     return node, adj
+
+def role(e, node):
+    """Classify an edge by the relationship it records (the roles of Table 1).
+
+    Typed links are classified by relation label and endpoint classes,
+    structural edges by their kind.
+    """
+    k = e["kind"]
+    if k != "traceability":
+        return {"gsn-SupportedBy": "supported-by", "gsn-InContextOf": "in-context-of",
+                "twin-binding": "binding", "parameter-of": "parameter",
+                "attribute-of": "attribute", "fta-input": "fault-tree",
+                "fta-output": "fault-tree", "fta-fmeda": "event-row"}.get(k, k)
+    rel = e.get("relation")
+    s, t = node[e["source"]], node[e["target"]]
+    if rel == "binds":
+        return "binding"
+    if rel == "analyses":
+        return "analysis"
+    if rel in ("challenges", "realises"):
+        return rel
+    if s["kind"] == "Solution":
+        return "evidential"
+    if s["kind"] == "Goal":
+        return "contextual"
+    if s["kind"] == "Assumption":
+        return "scope"
+    if s["kind"] == "TwinPart":
+        return "part-mapping"
+    if s["concern"] == "design" and t["concern"] == "requirements":
+        return "satisfaction"
+    if s["concern"] == "design" and t["concern"] == "executable-evidence":
+        return "verification"
+    return "other"
+
+# Which relationships a change follows, and in which direction. "fwd" follows
+# an edge from source to target, "back" from target to source. Directions refer
+# to how the edges are stored: a Solution is the source of its evidential
+# links, a Goal or Strategy the source of its SupportedBy edges, a simulation
+# parameter the source of its binding and of its parameter-of edge.
+PROFILES = {
+    # every edge, both directions: the closure reported in the article
+    "all": None,
+    # a changed attribute value: the parameters and signals bound to it, the
+    # model each parameter belongs to, the Solutions citing that model, and
+    # the claims those Solutions support
+    "value": {"binding": {"fwd", "back"}, "parameter": {"fwd"},
+              "evidential": {"back"}, "supported-by": {"back"}},
+    # a revised evidence item (an FMEDA row, a fault-tree event, a model):
+    # the Solutions citing it and the claims above them
+    "evidence": {"evidential": {"back"}, "supported-by": {"back"}},
+}
+
+def restrict(ns, node, profile):
+    """Adjacency containing only the traversals the profile allows."""
+    allowed = PROFILES[profile]
+    adj = collections.defaultdict(list)
+    for e in ns["edges"]:
+        r = role(e, node) if allowed is not None else None
+        if allowed is None or "fwd" in allowed.get(r, ()):
+            adj[e["source"]].append((e["target"], e["kind"], e.get("name")))
+        if allowed is None or "back" in allowed.get(r, ()):
+            adj[e["target"]].append((e["source"], e["kind"], e.get("name")))
+    return adj
 
 def resolve(node, query):
     """Accept an id, a label, or a short name.
@@ -95,10 +170,20 @@ def main():
     ap.add_argument("--to", help="shortest path to this element")
     ap.add_argument("--list", metavar="CONCERN", help="list elements in a concern")
     ap.add_argument("--stats", action="store_true")
+    ap.add_argument("--profile", choices=sorted(PROFILES), default="all",
+                    help="relationships to follow (default: all, in both directions)")
+    ap.add_argument("--roles", action="store_true", help="edge counts by relationship role")
     ap.add_argument("--namespace", help="path to ads-namespace.json")
     a = ap.parse_args()
     ns = load(a.namespace)
     node, adj = index(ns)
+    if a.profile != "all":
+        adj = restrict(ns, node, a.profile)
+
+    if a.roles:
+        for r, k in collections.Counter(role(e, node) for e in ns["edges"]).most_common():
+            print("  %-16s %3d" % (r, k))
+        return
 
     if a.stats:
         print("%d elements, %d edges, one identity space\n" % (len(ns["nodes"]), len(ns["edges"])))
@@ -117,7 +202,7 @@ def main():
         return
 
     if not a.element:
-        ap.error("give an element, or --list / --stats")
+        ap.error("give an element, or --list / --stats / --roles")
     start = resolve(node, a.element)
 
     if a.to:
@@ -131,7 +216,8 @@ def main():
         return
 
     hits = impact(node, adj, start, a.depth)
-    print("impact of changing %s (%s)\n" % (node[start].get("label"), node[start]["concern"]))
+    print("impact of changing %s (%s)%s\n" % (node[start].get("label"), node[start]["concern"],
+          "" if a.profile == "all" else ", profile " + a.profile))
     for d in sorted({h[0] for h in hits}):
         at = [h for h in hits if h[0] == d]
         print("depth %d  (%d)" % (d, len(at)))
